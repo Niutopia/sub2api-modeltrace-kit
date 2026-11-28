@@ -14,9 +14,7 @@
     "1": { "model": "gpt-6-astra", "enabled": false, "supported": true }
   },
 
-  "reasoning_effort_overrides": {
-    "gpt-6-astra": "low"
-  },
+  "reasoning_effort_overrides": {},
   "model_aliases": {
     "gpt-6-astra-backup": "gpt-6-astra"
   },

@@ -10,6 +10,7 @@ from modeltrace.config import (
     ConfigError,
     load_config,
 )
+from modeltrace.transport import ProbeTransport
 
 
 def write_config(tmp_path, **overrides):
@@ -45,18 +46,55 @@ def test_response_envelope_budget_rejects_unbounded_values(tmp_path):
         load_config(write_config(tmp_path, max_response_bytes=MAX_RESPONSE_BYTES + 1))
 
 
-def test_reasoning_effort_overrides_are_per_model_and_default_is_none(tmp_path):
-    config = load_config(write_config(tmp_path, reasoning_effort_overrides={"gpt-6-astra": "low"}))
+def test_reasoning_effort_overrides_are_per_model_and_default_is_xhigh(tmp_path):
+    config = load_config(write_config(
+        tmp_path, reasoning_effort_overrides={"gpt-6-astra": "low", "gpt-5.4": "none"},
+    ))
     assert config.reasoning_effort_for("gpt-6-astra") == "low"
     assert config.reasoning_effort_for("gpt-5.4") == "none"
+    assert config.reasoning_effort_for("gpt-6.1-terra") == "xhigh"
 
 
-def test_astra_uses_supported_default_and_rejects_none(tmp_path):
+@pytest.mark.parametrize("model", [
+    "gpt-5.4", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra",
+    "gpt-6.2-sol", "gpt-6.2-astra", "future-model",
+])
+def test_default_effort_matches_real_transport_payload(tmp_path, model):
+    config = load_config(write_config(tmp_path))
+    transport = ProbeTransport(endpoint=config.endpoint, api_key=config.api_key)
+    assert config.calibration_model_for(model) == model
+    assert config.reasoning_effort_for(model) == "xhigh"
+    assert transport._payload(model, {"prompt": "test"})["reasoning"] == {"effort": "xhigh"}
+
+
+@pytest.mark.parametrize("overrides,expected", [
+    ({}, "xhigh"),
+    ({"gpt-5.4": "low"}, "low"),
+    ({"gpt-5.4-routed": "none"}, "none"),
+    ({"gpt-5.4": "low", "gpt-5.4-routed": "high"}, "high"),
+])
+def test_route_override_precedes_canonical_override_in_config_and_payload(tmp_path, overrides, expected):
+    model = "gpt-5.4-routed"
+    config = load_config(write_config(
+        tmp_path, reasoning_effort_overrides=overrides, model_aliases={model: "gpt-5.4"},
+    ))
+    transport = ProbeTransport(
+        endpoint=config.endpoint, api_key=config.api_key,
+        reasoning_effort_overrides=config.reasoning_effort_overrides,
+        model_aliases=config.model_aliases,
+    )
+    assert config.reasoning_effort_for(model) == expected
+    payload = transport._payload(model, {"prompt": "test"})
+    assert payload["model"] == model
+    assert payload["reasoning"] == {"effort": expected}
+
+
+def test_astra_uses_xhigh_default_and_rejects_none(tmp_path):
     config = load_config(write_config(
         tmp_path,
         monitors={"1": {"model": "gpt-6-astra"}},
     ))
-    assert config.reasoning_effort_for("gpt-6-astra") == "low"
+    assert config.reasoning_effort_for("gpt-6-astra") == "xhigh"
     with pytest.raises(ConfigError, match="cannot be none"):
         load_config(write_config(
             tmp_path,

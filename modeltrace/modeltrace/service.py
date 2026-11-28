@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -47,7 +48,8 @@ SAFE_MESSAGE_CODES = frozenset({
     "redirect_blocked", "upstream_network_error", "invalid_json", "missing_output_text",
     "internal_error", "challenge_generation_failed", "target_not_in_bank",
     "target_top1_high_confidence", "repeated_other_model", "low_or_competing_probability",
-    "unsupported_model", "not_tested", "upstream_no_available_account", "output_truncated", "difference_signal", "compatible", "account_unavailable"
+    "unsupported_model", "not_tested", "upstream_no_available_account", "output_truncated", "difference_signal", "compatible", "account_unavailable",
+    "higher_tier",
 })
 
 
@@ -117,6 +119,29 @@ def _clamp_probability(value: Any) -> float | None:
 # account kept answering like gpt-5.5 at 70-76% with the target near 0%.
 DIFFERENCE_MIN_PROBABILITY = 0.7
 
+# User 2026-11-22: 「如果级别高其实就是没降智的」, order 「astra>sol>terra>luna，然后还有6.2>6.1>6」.
+# A sample that looks like a HIGHER GPT tier is not a downgrade. Only names of the form gpt-<version>-<variant> with a
+# known variant compare; "higher" means not lower on either axis and higher on at least one (mixed cases, e.g. a higher
+# version but a lower variant, keep the old judgement).
+_GPT_TIER = re.compile(r"^gpt-(\d+(?:\.\d+)?)-(astra|sol|terra|luna)$")
+VARIANT_RANK = {"luna": 0, "terra": 1, "sol": 2, "astra": 3}
+
+
+def _tier(model: str | None) -> tuple[tuple[int, ...], int] | None:
+    m = _GPT_TIER.match(model or "")
+    if not m:
+        return None
+    return tuple(int(x) for x in m.group(1).split(".")), VARIANT_RANK[m.group(2)]
+
+
+def is_higher_tier(candidate: str | None, target: str | None) -> bool:
+    a, b = _tier(candidate), _tier(target)
+    if a is None or b is None or candidate == target:
+        return False
+    version_a = a[0] + (0,) * (len(b[0]) - len(a[0]))
+    version_b = b[0] + (0,) * (len(a[0]) - len(b[0]))
+    return version_a >= version_b and a[1] >= b[1] and (version_a > version_b or a[1] > b[1])
+
 
 def classify_sample(result: dict[str, Any], expected: str, previous: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """
@@ -149,6 +174,9 @@ def classify_sample(result: dict[str, Any], expected: str, previous: list[dict[s
         outcome = "unknown_expected_model"
     elif top_model == expected and top_prob >= 0.5:
         outcome = "compatible"
+    elif is_higher_tier(top_model, expected):
+        # 2026-11-22: looks like a higher tier -> not a downgrade; never a difference signal.
+        outcome = "higher_tier" if top_prob >= 0.5 else "inconclusive"
     elif top_model != expected and top_prob >= DIFFERENCE_MIN_PROBABILITY and cand_prob is not None and cand_prob <= 0.15 and (top_prob - cand_prob) >= 0.65:
         outcome = "difference_signal"
 
@@ -703,9 +731,9 @@ class ModelTraceService:
         retest_state = self._retest_states.get(monitor.monitor_id)
         if retest_state is None:
             # This is the initial probe
-            if outcome == "compatible":
+            if outcome in ("compatible", "higher_tier"):
                 status = "match"
-                message_code = "compatible"
+                message_code = outcome
                 self._retest_states.pop(monitor.monitor_id, None)
                 next_run = self._next_scheduled_run(monitor.monitor_id, finish + 0.000001)
             else:
@@ -728,9 +756,10 @@ class ModelTraceService:
             retest_state["results"].append(outcome)
             retest_state["previous_samples"].append({"prediction": sample_class["prediction"], "outcome": outcome})
 
-            if outcome == "compatible" or any(r == "compatible" for r in retest_state["results"]):
+            if outcome in ("compatible", "higher_tier") or any(r in ("compatible", "higher_tier") for r in retest_state["results"]):
                 status = "match"
-                message_code = "compatible"
+                message_code = ("compatible" if outcome == "compatible" or "compatible" in retest_state["results"]
+                                else "higher_tier")
                 self._retest_states.pop(monitor.monitor_id, None)
                 next_run = self._next_scheduled_run(monitor.monitor_id, finish + 0.000001)
             elif retest_state["done"] >= retest_state["total"]:
@@ -1472,7 +1501,17 @@ class ModelTraceService:
             return None
         return self._select_model_for_target(target)
 
+    def _idle_model_count(self, account_id: int) -> int:
+        try:
+            target, _ = self._get_target_and_members(account_id)
+        except Exception:
+            return 1
+        return max(1, len(target.get("models") or [])) if target else 1
+
     def _compute_idle_next_run(self, account_id: int, now: float, cluster_id: str | None = None) -> float:
+        """Next idle slot. User 2026-11-22 「不能每个模型都是1h测一吗」: an idle target with N models runs N evenly spaced
+        jobs per hour (models still rotate), so every model is checked once an hour instead of once every N hours.
+        One model = the old once-an-hour slot at the same hash offset."""
         cid = cluster_id
         if cid is None:
             acc = self.db.get_account(account_id)
@@ -1481,11 +1520,10 @@ class ModelTraceService:
             hash_str = f"cluster:{cid}"
         else:
             hash_str = str(account_id)
-        offset = int(hashlib.sha256(hash_str.encode("utf-8")).hexdigest(), 16) % 3600
-        hour_start = (int(now) // 3600) * 3600
-        candidate = hour_start + offset
-        if candidate <= now:
-            candidate += 3600
+        slot = 3600.0 / self._idle_model_count(account_id)
+        offset = (int(hashlib.sha256(hash_str.encode("utf-8")).hexdigest(), 16) % 3600) % slot
+        base = (int(now) // 3600) * 3600 + offset
+        candidate = base + (math.floor((now - base) / slot) + 1) * slot
         return float(candidate)
 
     def _fetch_accounts_before_deadline(self, models: list[str], deadline: float) -> Any:
@@ -2063,9 +2101,9 @@ class ModelTraceService:
                     "error_code": None,
                 })
 
-                if outcome == "compatible":
+                if outcome in ("compatible", "higher_tier"):
                     conclusion_status = "match"
-                    conclusion_message_code = "compatible"
+                    conclusion_message_code = outcome
                     conclusion_best_model = pred_model
                 elif outcome in ("difference_signal", "repeated_difference"):
                     wrong_count += 1
@@ -2121,11 +2159,25 @@ class ModelTraceService:
             final_message_code = conclusion_message_code
             final_best_model = conclusion_best_model
             final_target_prob = last_tested_sample.get("target_probability") if last_tested_sample else None
+            if final_message_code == "higher_tier":
+                # The target's own (low) probability would read as "一致 0.6%"; it stays in diagnostics.attempts.
+                final_target_prob = None
             final_ranking = last_tested_sample.get("ranking", []) if last_tested_sample else []
             final_account_id = last_tested_account_id
         else:
             # Reached request limit (5 requests) without match or 3 wrong
-            if questions_valid >= 1:
+            valid_predictions = [a["prediction"] for a in attempts if a.get("outcome") is not None]
+            calib_target = self.config.calibration_model_for(model)
+            if questions_valid >= 1 and valid_predictions and all(
+                    is_higher_tier(pred, calib_target) for pred in valid_predictions):
+                # 2026-11-22: every scored answer looked like a higher tier (none reached 0.5) -> not a downgrade.
+                final_status = "match"
+                final_message_code = "higher_tier"
+                final_best_model = max(set(valid_predictions), key=valid_predictions.count)
+                final_target_prob = None
+                final_ranking = last_tested_sample.get("ranking", []) if last_tested_sample else []
+                final_account_id = last_tested_account_id
+            elif questions_valid >= 1:
                 final_status = "uncertain"
                 final_message_code = "low_or_competing_probability"
                 final_best_model = last_tested_sample.get("best_model") if last_tested_sample else None

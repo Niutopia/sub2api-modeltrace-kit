@@ -24,7 +24,7 @@ def account(aid, cluster=None):
 def account_service(tmp_path, clock, monkeypatch, accounts):
     host = MockHostClient(accounts)
     monkeypatch.setattr('modeltrace.service.HostClient', lambda *a, **kw: host)
-    calibrations = [{'account_id': a['account_id'], 'model': MODEL, 'reasoning_effort': 'none', 'reference': 'offline-review-calibration'} for a in accounts]
+    calibrations = [{'account_id': a['account_id'], 'model': MODEL, 'reasoning_effort': 'xhigh', 'reference': 'offline-review-calibration'} for a in accounts]
     svc = make_service(tmp_path, clock, host_client=host,
                        config_overrides={'auto_pause_calibrations': calibrations})
     return svc, host

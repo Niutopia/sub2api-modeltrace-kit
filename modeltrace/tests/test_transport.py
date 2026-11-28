@@ -98,7 +98,7 @@ def test_responses_contract_is_explicit():
     assert str(request.url).endswith("/responses")
     assert payload["stream"] is True
     assert payload["store"] is False
-    assert payload["reasoning"] == {"effort": "none"}
+    assert payload["reasoning"] == {"effort": "xhigh"}
     assert "service_tier" not in payload  # compatible routes may reject an explicit "default"
     assert payload["max_output_tokens"] == 2048
     assert payload["input"] == [
@@ -756,7 +756,7 @@ def test_reasoning_effort_override_changes_only_selected_model_payload():
     astra = h.transport._payload("gpt-6-astra", {"prompt": "test"})
     other = h.transport._payload("gpt-5.4", {"prompt": "test"})
     assert astra["reasoning"] == {"effort": "low"}
-    assert other["reasoning"] == {"effort": "none"}
+    assert other["reasoning"] == {"effort": "xhigh"}
 
 
 def test_unsupported_reasoning_effort_is_deterministic_parameter_error():

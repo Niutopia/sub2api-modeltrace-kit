@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import httpx
 
-from .config import DEFAULT_REASONING_EFFORTS
+from .config import resolve_reasoning_effort
 
 
 # The envelope cap is configurable through ServiceConfig. These inner limits
@@ -288,9 +288,7 @@ class ProbeTransport:
             "model": model,
             "input": messages,
             "reasoning": {
-                "effort": self.reasoning_effort_overrides.get(
-                    model, self.reasoning_effort_overrides.get(self.model_aliases.get(model, model), DEFAULT_REASONING_EFFORTS.get(self.model_aliases.get(model, model), "none"))
-                )
+                "effort": resolve_reasoning_effort(model, self.reasoning_effort_overrides, self.model_aliases)
             },
             # service_tier is omitted (same as "default"): some compatible routes reject an
             # explicit "default" with 422 Invalid request body.

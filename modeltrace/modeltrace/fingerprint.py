@@ -190,6 +190,8 @@ def analyze_global_outputs(outputs: list[dict], bank: dict) -> dict:
         family_id = model.get("family") or "models"
         item["family"] = family_id
         item["family_name"] = family_names[family_id]
+        if model.get("unreleased"):
+            item["unreleased"] = True
         item["conditional_probability"] = (
             item["probability"] / family_probabilities[family_id]
         )

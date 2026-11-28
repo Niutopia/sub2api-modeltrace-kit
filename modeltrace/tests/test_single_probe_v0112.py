@@ -29,7 +29,7 @@ class CustomTestTransport:
 
 
 def test_version_is_0112():
-    assert __version__ in {"0.1.12", "0.1.13", "0.1.14", "0.1.16", "0.1.18", "0.1.19"}
+    assert __version__ in {"0.1.12", "0.1.13", "0.1.14", "0.1.16", "0.1.18", "0.1.19", "0.1.21", "0.1.22", "0.1.23"}
 
 
 def test_classify_sample_state_mjs_rules():
@@ -65,15 +65,18 @@ def test_classify_sample_state_mjs_rules():
     assert classify_sample(res_low, "gpt-5.6-sol")["outcome"] == "inconclusive"
 
     # 4. Difference signal: top != expected && top >= 0.7 && cand <= 0.15 && (top - cand) >= 0.65
+    # 0.1.22: the competitor must not be a higher GPT tier (gpt-6-sol over a gpt-5.6-sol target is now "higher_tier").
     res_diff = {
         "results": [
-            {"model": "gpt-6-sol", "probability": 0.85},
-            {"model": "gpt-5.6-sol", "probability": 0.10},
+            {"model": "gpt-5.6-sol", "probability": 0.85},
+            {"model": "gpt-6-sol", "probability": 0.10},
         ]
     }
-    d = classify_sample(res_diff, "gpt-5.6-sol")
+    d = classify_sample(res_diff, "gpt-6-sol")
     assert d["outcome"] == "difference_signal"
-    assert d["prediction"] == "gpt-6-sol"
+    assert d["prediction"] == "gpt-5.6-sol"
+    res_up = {"results": [{"model": "gpt-6-sol", "probability": 0.85}, {"model": "gpt-5.6-sol", "probability": 0.10}]}
+    assert classify_sample(res_up, "gpt-5.6-sol")["outcome"] == "higher_tier"
 
     # 4b. An account whose target model drifted: gpt-5.5 at 0.737 with the target near 0 now counts
     res_737 = {"results": [{"model": "gpt-5.5", "probability": 0.737}, {"model": "gpt-6-luna", "probability": 0.21}, {"model": "gpt-5.6-terra", "probability": 0.00003}]}
@@ -84,10 +87,10 @@ def test_classify_sample_state_mjs_rules():
 
     # 5. Repeated difference signal with recent history
     prev = [
-        {"prediction": "gpt-6-sol", "outcome": "difference_signal"},
-        {"prediction": "gpt-6-sol", "outcome": "difference_signal"},
+        {"prediction": "gpt-5.6-sol", "outcome": "difference_signal"},
+        {"prediction": "gpt-5.6-sol", "outcome": "difference_signal"},
     ]
-    rep = classify_sample(res_diff, "gpt-5.6-sol", previous=prev)
+    rep = classify_sample(res_diff, "gpt-6-sol", previous=prev)
     assert rep["outcome"] == "repeated_difference"
 
 

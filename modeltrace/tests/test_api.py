@@ -63,7 +63,7 @@ def test_public_shape_and_queue_duplicate(tmp_path, fake_clock):
     assert body["monitor_id"] == 1
     assert body["model"] == "gpt-5.4"
     assert body["protocol"] == "responses"
-    assert body["reasoning_effort"] == "none"
+    assert body["reasoning_effort"] == "xhigh"
     assert body["service_tier"] == "default"
     assert body["latest"]["status"] == "not_tested"
     assert body["history"] == []

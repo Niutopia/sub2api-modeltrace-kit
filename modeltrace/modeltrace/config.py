@@ -15,7 +15,15 @@ DEFAULT_IDLE_TIMEOUT_SECONDS = 600
 VALID_REASONING_EFFORTS = frozenset({"none", "low", "medium", "high", "xhigh", "max"})
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 ASTRA_REASONING_MODELS = frozenset({"gpt-6-astra"})
-DEFAULT_REASONING_EFFORTS = {"gpt-6-astra": "low"}
+DEFAULT_REASONING_EFFORT = "xhigh"
+
+
+def resolve_reasoning_effort(
+    model: str, overrides: dict[str, str], model_aliases: dict[str, str]
+) -> str:
+    """Use route override, then canonical override, then the common probe default."""
+    canonical = model_aliases.get(model, model)
+    return overrides.get(model, overrides.get(canonical, DEFAULT_REASONING_EFFORT))
 
 
 class ConfigError(ValueError):
@@ -94,7 +102,7 @@ class ServiceConfig:
     pause_minutes_apikey: int = 60
     paused_recheck_seconds_apikey: int = 1800
 
-    # No account is automatically treated as calibrated, including native none.
+    # No account is automatically treated as calibrated, including the default effort.
     auto_pause_calibrations: tuple[dict[str, Any], ...] = ()
     model_aliases: dict[str, str] = field(default_factory=dict)
 
@@ -102,9 +110,7 @@ class ServiceConfig:
         return self.model_aliases.get(model, model)
 
     def reasoning_effort_for(self, model: str) -> str:
-        canonical = self.calibration_model_for(model)
-        return self.reasoning_effort_overrides.get(model, self.reasoning_effort_overrides.get(
-            canonical, DEFAULT_REASONING_EFFORTS.get(canonical, "none")))
+        return resolve_reasoning_effort(model, self.reasoning_effort_overrides, self.model_aliases)
 
     def auto_actions_calibrated(self, account_id: int, model: str) -> bool:
         return any(c["account_id"] == account_id and c["model"] == model

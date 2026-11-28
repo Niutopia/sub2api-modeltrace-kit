@@ -20,29 +20,38 @@ def make(tmp_path, clock, model=MODEL, overrides=None, paused=False):
     svc._refresh_accounts(clock())
     return svc,host,transport
 
-def calibration(model=MODEL,effort='low',account=38):
+def calibration(model=MODEL,effort='xhigh',account=38):
     return {'account_id':account,'model':model,'reasoning_effort':effort,'reference':'synthetic-route-calibration'}
 
 def action(svc,clock,status='suspect',model=MODEL):
     target,members=svc._get_target_and_members(38)
     svc._handle_auto_pause_resume(target=target,members=members,model=model,status=status,message_code='compatible' if status=='match' else 'repeated_other_model',best_model=MODEL if status=='match' else 'gpt-5.6-sol',now=clock())
 
-@pytest.mark.parametrize('model,effort',[('gpt-5.6-sol','none'),(MODEL,'low'),(MODEL,'medium')])
+@pytest.mark.parametrize('model,effort',[('gpt-5.6-sol','none'),(MODEL,'low'),(MODEL,'medium'),(MODEL,'xhigh')])
 def test_uncalibrated_never_pauses(tmp_path,fake_clock,model,effort):
     svc,host,_=make(tmp_path,fake_clock,model=model,overrides={'reasoning_effort_overrides':{model:effort}})
     action(svc,fake_clock,model=model)
     assert host.pause_calls==[]
     assert not svc.account_snapshot(38)['per_model'][0]['auto_actions_eligible']
 
-@pytest.mark.parametrize('record',[calibration(effort='none'),calibration(account=39),calibration(model='gpt-5.6-sol')])
+@pytest.mark.parametrize('record',[calibration(effort='none'),calibration(effort='low'),calibration(account=39),calibration(model='gpt-5.6-sol')])
 def test_calibration_must_match_account_route_effort(tmp_path,fake_clock,record):
     svc,host,_=make(tmp_path,fake_clock,overrides={'auto_pause_calibrations':[record]})
     action(svc,fake_clock)
     assert host.pause_calls==[]
+    assert not svc.account_snapshot(38)['per_model'][0]['auto_actions_eligible']
 
-def test_explicit_calibration_allows_pause(tmp_path,fake_clock):
-    svc,host,_=make(tmp_path,fake_clock,overrides={'auto_pause_calibrations':[calibration()]})
-    action(svc,fake_clock)
+@pytest.mark.parametrize('model,effort,effort_overrides',[
+    (MODEL,'xhigh',{}),
+    (MODEL,'low',{MODEL:'low'}),
+    ('gpt-5.6-sol','none',{'gpt-5.6-sol':'none'}),
+])
+def test_explicit_calibration_allows_pause(tmp_path,fake_clock,model,effort,effort_overrides):
+    svc,host,_=make(tmp_path,fake_clock,model=model,overrides={
+        'auto_pause_calibrations':[calibration(model=model,effort=effort)],
+        'reasoning_effort_overrides':effort_overrides,
+    })
+    action(svc,fake_clock,model=model)
     assert host.pause_calls[0]['minutes']==1440
 
 @pytest.mark.parametrize('raises',[False,True])
@@ -91,13 +100,13 @@ def test_configured_route_alias_uses_canonical_calibration(tmp_path,fake_clock,m
     svc._run_account_job(svc.db.claim_next_account(now=fake_clock()))
     result=svc.db.get_account_latest_round(38)
     assert result['model']==alias and result['status']=='match'
-    assert result['reasoning_effort']=='low'
+    assert result['reasoning_effort']=='xhigh'
     assert host.pause_calls==[]
 
 def test_transport_accepts_only_declared_alias_and_preserves_request_name():
     alias=MODEL+'-routed';t=ProbeTransport(endpoint='https://mock.invalid',api_key='mock',model_aliases={alias:MODEL})
     payload=t._payload(alias,{'prompt':'text-only'})
-    assert payload['model']==alias and payload['reasoning']['effort']=='low'
+    assert payload['model']==alias and payload['reasoning']['effort']=='xhigh'
     obs=SimpleNamespace(expected_model=alias,upstream_model=None)
     assert t._observe_model({'model':MODEL},obs)
     assert not t._observe_model({'model':'gpt-5.6-sol'},obs)

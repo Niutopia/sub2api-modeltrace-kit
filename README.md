@@ -9,7 +9,7 @@
 - 把结论直接显示在 sub2api 后台的账号列表和渠道状态页上；
 - 可选：确认某个号“可疑”后，**只暂停这个号的这个模型**，其他模型和其他号照常工作，恢复正常后自动解除。
 
-当前版本：**检测服务 ModelTrace 0.1.20**，sub2api 补丁基于 **v0.2.8**。检测算法和题库来自 [xqy2006/ModelTrace](https://github.com/xqy2006/ModelTrace)。
+当前版本：**检测服务 ModelTrace 0.1.23**，sub2api 补丁基于 **v0.2.8**（补丁与 0.1.20 相同，0.1.21–0.1.23 只改检测服务）。检测算法和题库来自 [Hanmo123/ModelTrace](https://github.com/Hanmo123/ModelTrace)（[xqy2006/ModelTrace](https://github.com/xqy2006/ModelTrace) 的分支，37 个模型）。
 
 > 检测是统计判断，只能作为参考，不能当作上游违约的证据。
 
@@ -59,7 +59,7 @@
             └─────────────────────────────────────────────────────────▶ 后台账号页 / 渠道状态页
 ```
 
-- **调度节奏**：最近 10 分钟有真实用户请求的号算“活跃”，每 5 分钟测一次，只测最近真正在用的模型；没人用的号每小时测一次，按号错开时间，不会同时打满上游。
+- **调度节奏**：最近 10 分钟有真实用户请求的号算“活跃”，每 5 分钟测一次，只测最近真正在用的模型；没人用的号**每个模型每小时测一次**（N 个模型就每小时排 N 次、均匀错开），按号错开起点，不会同时打满上游。
 - **真实线路**：检测请求带内部密钥和账号 ID，sub2api 会把它钉在这个号上，不换号、不故障转移。号不可用时直接返回“本轮未检测”，不会跑去别的号测出一个假结果。
 - **不算用量**：检测用的 API Key 可以排除在“活跃”统计之外，免得检测自己把号判成活跃。
 - **一次只测一个**：单个 worker 串行执行，不会并发压上游。
@@ -81,11 +81,12 @@
 
 ## 用 gpt-6-astra 要注意的事
 
-1. **推理强度默认 `low`。** astra 不支持 `none`，所以检测请求默认带 `reasoning_effort: low`。想改成别的强度，用 `reasoning_effort_overrides`（例如 `{"gpt-6-astra": "medium"}`）。填 `none` 会在启动时报配置错误。
+1. **推理强度默认 `xhigh`。** 从 0.1.23 起所有模型（包括 astra）的检测请求默认带 `reasoning.effort: "xhigh"`。想改成别的强度，用 `reasoning_effort_overrides`（例如 `{"gpt-6-astra": "low"}`）。astra 不支持 `none`，填 `none` 会在启动时报配置错误。
 2. **校准声明必须和推理强度对得上。** 自动暂停要求为“账号 + 模型 + 推理强度”写校准声明（见[自动暂停与校准](#自动暂停与校准)）。改了推理强度，旧声明就不再生效，这是故意的：不同强度下 astra 的回答风格不同，不能拿旧结论去停号。
 3. **路由名和题库名不一样时用别名。** 账号里配的是 `gpt-6-astra-backup` 这类名字，就写 `"model_aliases": {"gpt-6-astra-backup": "gpt-6-astra"}`。只做你显式写的映射，不会自动去后缀；上游返回的模型名只接受请求名或它映射到的目标，别的一律判不符。
 4. **经过中转或改写的线路先观察，别急着自动停号。** 有些线路会给请求加额外提示词，或者改写推理强度。这类线路的指纹和官方线路不完全一样，可能出现“不确定”甚至误判。先只看结果，确认正常号在这条线路上稳定判“一致”后，再给它写校准声明。
-5. **成本很低。** 正常的 astra 号每次检测只发 1 个 `low` 强度请求；只有结果可疑时才多测几题，最多 5 个。
+5. **成本不高。** 正常的号每次检测只发 1 个请求（默认 `xhigh` 强度，比 `low` 多花一些思考 token）；只有结果可疑时才多测几题，最多 5 个。嫌贵可以用 `reasoning_effort_overrides` 调低。
+6. **像更高级的 GPT 不算降智。** 型号 astra > sol > terra > luna，版本 6.2 > 6.1 > 6；测出来像更高级的模型（两个维度都不低、至少一个更高）会判“一致”（结果码 `higher_tier`），不暂停。
 
 ## 快速开始
 
@@ -146,7 +147,7 @@ sudo chown 10001 modeltrace/data
   "host_api_base": "http://sub2api:8080",
   "per_account_enabled": true,
   "monitors": {},
-  "reasoning_effort_overrides": { "gpt-6-astra": "low" },
+  "reasoning_effort_overrides": {},
   "auto_pause_calibrations": []
 }
 ```
@@ -223,13 +224,13 @@ docker compose exec modeltrace python -c "import os,httpx;print(httpx.get('http:
   {
     "account_id": 12,
     "model": "gpt-6-astra",
-    "reasoning_effort": "low",
+    "reasoning_effort": "xhigh",
     "reference": "2026-09 连续 3 天检测均一致，记录见运维文档第 4 节"
   }
 ]
 ```
 
-- `account_id`：后台账号 ID；`model`：账号里的路由模型名（有别名时写路由名）；`reasoning_effort`：必须和实际检测用的强度一致（astra 默认 `low`）；`reference`：你的校准记录在哪。
+- `account_id`：后台账号 ID；`model`：账号里的路由模型名（有别名时写路由名）；`reasoning_effort`：必须和实际检测用的强度一致（默认 `xhigh`；从 0.1.22 及以前升级时旧的 `low` 声明不会自动迁移，对不上就只检测不停号）；`reference`：你的校准记录在哪。
 - 这是**人工声明**，检测器不会替你验证。换号、换线路、改推理强度之后，请删掉旧声明重新观察。
 
 触发后会发生什么：
@@ -254,11 +255,11 @@ docker compose exec modeltrace python -c "import os,httpx;print(httpx.get('http:
 | `enabled` | `true` | 总开关。`false` 时停止自动检测和自动暂停/解除，手动检测仍可用 |
 | `per_account_enabled` | `true` | 按账号检测 |
 | `active_interval_seconds` | `300` | 活跃的号多久测一次（秒） |
-| `idle_interval_seconds` | `3600` | 没人用的号多久测一次（秒） |
+| `idle_interval_seconds` | `3600` | 没人用的号每个模型多久测一次（秒） |
 | `active_window_seconds` | `600` | 多久内有真实请求算“活跃”（秒） |
 | `monitors` | `{}` | 渠道状态页监控项 → 模型的对应关系 |
-| `reasoning_effort_overrides` | `{}` | 每个模型的检测推理强度。astra 默认 `low`，其他模型默认 `none` |
-| `model_aliases` | `{}` | 路由模型名 → 题库模型名，例如 `{"gpt-6-astra-backup": "gpt-6-astra"}` |
+| `reasoning_effort_overrides` | `{}` | 每个模型的检测推理强度，不写就是 `xhigh` |
+| `model_aliases` | `{}` | 路由模型名 → 题库模型名，例如 `{"gpt-6-astra-backup": "gpt-6-astra"}`；题库里已有的模型名不能当别名的键，否则启动报错 |
 | `auto_pause_enabled` | `true` | 允许自动暂停（还需要校准声明） |
 | `auto_pause_calibrations` | `[]` | 校准声明列表，见上文 |
 | `pause_minutes_oauth` | `1440` | OAuth 号暂停多久（分钟） |
@@ -313,6 +314,9 @@ sub2api 这边的环境变量：
 
 | 版本 | 变化 |
 |---|---|
+| **0.1.23** | 所有检测请求默认推理强度统一为 `xhigh`（逐模型 override 仍优先）；状态里记录的强度与实际请求体一致。旧的 `low` 校准声明不自动迁移 |
+| **0.1.22** | 空闲的号每个模型每小时测一次；`gpt-6.2-sol`、`gpt-6.2-astra` 改发 `low`（以前发 `none` 被上游拒绝）；测出来像更高级的 GPT 判一致（`higher_tier`），不算降智 |
+| **0.1.21** | 题库换成 Hanmo123/ModelTrace `ffe3370`：37 个模型，新增 `gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-6.2-sol`、`gpt-6.2-astra` 等；题库里已有的模型不能再当别名 |
 | **0.1.20** | 手动复测一批会跑满三次，重复完成不会重复排队；检测结果、排期和自动暂停/恢复只作用于这次实际抽到的号和集群，检测途中号换了集群就只记结果不动调度；关掉自动检测时，手动检测会替换排队中的定时任务 |
 | **0.1.19** | 保存账号设置后立即同步检测名单和模型白名单；活跃的号不再沿用闲置时的小时排期，最迟 5 分钟内开始检测 |
 | **0.1.18** | 限流、关闭调度的号保留并显示最后一次结果，注明原因；渠道状态页与账号页结论一致；排队、检测中状态实时显示 |
@@ -346,6 +350,6 @@ PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -p no:cacheprovider -q -o a
 这是个人二次开发的项目，基于以下两个开源项目：
 
 - **[sub2api](https://github.com/Wei-Shaw/sub2api)**，作者 [Wei-Shaw](https://github.com/Wei-Shaw)。`patches/` 中的补丁修改自 sub2api v0.2.8。
-- **[ModelTrace](https://github.com/xqy2006/ModelTrace)**，作者 [xqy2006](https://github.com/xqy2006)。指纹算法（`modeltrace/modeltrace/fingerprint.py`）与题库（`modeltrace/modeltrace/data/unified_bank.json`）原样取自上游 commit `55a2e4a`，文件哈希见 [`modeltrace/PROVENANCE.json`](modeltrace/PROVENANCE.json)。
+- **[ModelTrace](https://github.com/xqy2006/ModelTrace)**，作者 [xqy2006](https://github.com/xqy2006)；本项目用的是其分支 **[Hanmo123/ModelTrace](https://github.com/Hanmo123/ModelTrace)**（作者 [Hanmo123](https://github.com/Hanmo123)）。指纹算法（`modeltrace/modeltrace/fingerprint.py`）与题库（`modeltrace/modeltrace/data/unified_bank.json`）原样取自 Hanmo123 commit `ffe3370`（0.1.20 及以前取自 xqy2006 `55a2e4a`），文件哈希见 [`modeltrace/PROVENANCE.json`](modeltrace/PROVENANCE.json)。
 
 两个原项目的许可证文件按要求保留在对应目录：[`patches/LICENSE`](patches/LICENSE)、[`modeltrace/LICENSE`](modeltrace/LICENSE)。

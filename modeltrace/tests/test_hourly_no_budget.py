@@ -7,6 +7,23 @@ from modeltrace.config import MonitorConfig
 from tests.conftest import FakeTransport, build_service, run_one
 
 
+@pytest.fixture(autouse=True)
+def _pin_fingerprint_verdict(monkeypatch):
+    """These tests cover budget/scheduler flow, not fingerprints.
+
+    They used to rely on the 0.1.20 bank happening to score the synthetic "1 2 3 ... 300"
+    text as gpt-5.4 (0.68); the 0.1.21 bank (37 models) scores it inconclusive, which
+    triggers retests. Pin a one-question match so the flow under test stays the same.
+    """
+    monkeypatch.setattr(
+        "modeltrace.service.analyze_outputs",
+        lambda *a, **k: {"prediction": "gpt-5.4", "results": [
+            {"model": "gpt-5.4", "probability": 0.9},
+            {"model": "gpt-5.5", "probability": 0.05},
+        ]},
+    )
+
+
 class ExplodingReceiptReader:
     """Receipt reader that bombs immediately if called in any way."""
 
